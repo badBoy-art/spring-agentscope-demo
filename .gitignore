@@ -1,0 +1,5 @@
+target/
+agent-workspace/
+.idea/
+*.iml
+.env
