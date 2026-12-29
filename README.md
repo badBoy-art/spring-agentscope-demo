@@ -64,3 +64,44 @@ AgentScope 使用本地文件保存历史，目录为 `agent-workspace/sessions/
 ## 商品名称模糊搜索
 
 在 `POST /api/chat` 中发送 `{"message":"帮我找商品名包含无线的商品，列出库存"}`。库存子 Agent 可调用 `search_products`，参数为 `{"keyword":"无线"}`。示例商品中匹配无线机械键盘和无线鼠标。搜索按连续子串匹配，忽略首尾空白和英文大小写。
+
+## Skills 与物流 MCP 演示
+
+下面命令从项目根目录运行，两个终端均使用 JDK 21。共享技能目录默认是相对启动目录的 `./agent-workspace/skills`，从其他位置启动请用 `AGENTSCOPE_SKILLS_DIR` 指定绝对路径。仓库只跟踪共享技能，不提交会话文件。
+
+- `SkillConfiguration` 用只读 FileSystemSkillRepository 加载共享技能。库存专家使用 [补货分析](agent-workspace/skills/inventory-restock/SKILL.md)，订单专家使用 [物流分析](agent-workspace/skills/order-logistics-analysis/SKILL.md)。技能指导模型执行步骤，不能保证模型每次都遵循。
+- `McpConfiguration` 在 Spring 启动时组装工具。默认不连接物流服务，可单独演示补货。开启后先发现两个物流工具，缺少任一工具会停止启动。应用共享演示连接，每个会话复制 Toolkit，子 Agent 再按声明筛选工具。主 Agent 仍可见这些工具。不要把用户级凭据放入共享连接。
+- 物流服务是独立的 Spring Boot 应用，仅监听本机。全部数据为模拟数据，没有真实物流或采购操作。
+
+### 终端一，启动物流服务
+
+```sh
+export JAVA_HOME=$(/usr/libexec/java_home -v 21)
+mvn -f logistics-mcp-server/pom.xml package
+"$JAVA_HOME/bin/java" -jar logistics-mcp-server/target/logistics-mcp-server-1.0.0.jar
+```
+
+### 终端二，验证工具并启动业务助手
+
+```sh
+export JAVA_HOME=$(/usr/libexec/java_home -v 21)
+mvn -Dmcp.logistics.enabled=true package
+# 使用上文方式设置 DASHSCOPE_API_KEY 后启动，聊天会调用模型
+LOGISTICS_MCP_ENABLED=true "$JAVA_HOME/bin/java" -jar target/spring-agentscope-demo-1.0.0.jar
+```
+
+默认连接 `http://127.0.0.1:9090/mcp`，可用 `LOGISTICS_MCP_URL` 修改。只运行 `mvn test` 时跳过物流联调。开启联调后测试直接调用订单子 Agent 的 MCP 工具，不调用模型。
+
+### 发送示例请求
+
+```sh
+curl -sS http://127.0.0.1:8080/api/chat -H 'Content-Type: application/json' \
+  -d '{"message":"请让库存专家按补货技能生成补货计划，列出计算依据。","scene":"restock"}'
+
+curl -sS http://127.0.0.1:8080/api/chat -H 'Content-Type: application/json' \
+  -d '{"message":"请让订单专家查询订单 10001 的物流位置和预计送达时间。"}'
+```
+
+补货示例中键盘剩 6 件，预警线为 10 件，目标库存为 20 件，应建议补货 14 件。物流示例中 10001 在上海转运中心，预计明日下午送达，10002 已签收，其他订单查无记录。
+
+新增技能时在共享目录下创建 `技能名/SKILL.md`，填写 name、description 和具体步骤，并更新 AgentConfiguration 中对应专家的 skills、tools 及提示词。新增 MCP 工具时还需更新服务端 LogisticsTools 和客户端 McpConfiguration 的工具名单，重启两个服务后验证。

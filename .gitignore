@@ -1,5 +1,6 @@
 target/
-agent-workspace/
+/agent-workspace/*
+!/agent-workspace/skills/
 .idea/
 *.iml
 .env
