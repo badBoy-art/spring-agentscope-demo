@@ -105,3 +105,42 @@ curl -sS http://127.0.0.1:8080/api/chat -H 'Content-Type: application/json' \
 补货示例中键盘剩 6 件，预警线为 10 件，目标库存为 20 件，应建议补货 14 件。物流示例中 10001 在上海转运中心，预计明日下午送达，10002 已签收，其他订单查无记录。
 
 新增技能时在共享目录下创建 `技能名/SKILL.md`，填写 name、description 和具体步骤，并更新 AgentConfiguration 中对应专家的 skills、tools 及提示词。新增 MCP 工具时还需更新服务端 LogisticsTools 和客户端 McpConfiguration 的工具名单，重启两个服务后验证。
+
+## MySQL 技能仓库
+
+数据库功能独立于物流 MCP，默认关闭。开启后，文件技能继续生效，财务专家可使用当前租户启用的 `finance-analysis`。示例只给 `default` 租户发布此技能。仓库按名称查询或列出技能时从数据库读取，不在进程中缓存跨租户结果。
+
+首次初始化时从项目根目录运行以下命令。脚本创建演示表并补齐示例记录，重复执行保留已有同名技能。
+
+```sh
+mysql --default-character-set=utf8mb4 -h127.0.0.1 -P3306 -uroot -p test < sql/skills.sql
+```
+
+在 zsh 中配置启动环境。默认连接 `jdbc:mysql://127.0.0.1:3306/test`，可用 `SKILL_DB_URL` 和 `SKILL_DB_USERNAME` 修改。应用只需该表 SELECT 权限，实际部署请使用专用只读账号。
+
+```sh
+export JAVA_HOME=$(/usr/libexec/java_home -v 21)
+export SKILL_DB_ENABLED=true
+export SKILL_DB_USERNAME=root
+read -rs 'SKILL_DB_PASSWORD?MySQL 密码：'
+export SKILL_DB_PASSWORD
+mvn package
+# 聊天前按上文配置 DASHSCOPE_API_KEY
+"$JAVA_HOME/bin/java" -jar target/spring-agentscope-demo-1.0.0.jar
+```
+
+另开终端请求财务核对。
+
+```sh
+curl -sS http://127.0.0.1:8080/api/chat -H 'Content-Type: application/json' \
+  -d '{"tenantId":"default","message":"请让财务专家使用 finance-analysis 核对今天的收款、退款和净收入。"}'
+```
+
+演示结果应为收款 1800 元、退款 100 元、净收入 1700 元。数据库保存技能说明和流程，金额仍由 query_finance 提供。可用下面的 SQL 查看配置。
+
+```sql
+SELECT tenant_id, skill_name, description, enabled, updated_at
+FROM test.agentscope_demo_skill;
+```
+
+维护者可在表内修改 description、content 或 enabled。只发布受信任的指令。当前接口允许请求直接传入 tenantId，查询条件用于演示数据分区，生产环境应从已认证身份获取租户。技能规则不代替业务权限校验。
