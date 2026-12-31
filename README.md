@@ -144,3 +144,64 @@ FROM test.agentscope_demo_skill;
 ```
 
 维护者可在表内修改 description、content 或 enabled。只发布受信任的指令。当前接口允许请求直接传入 tenantId，查询条件用于演示数据分区，生产环境应从已认证身份获取租户。技能规则不代替业务权限校验。
+
+## 退款知识库实验
+
+保持原有聊天模型配置，启动后向同一个接口提问。
+
+```bash
+curl http://127.0.0.1:8080/api/chat -H 'Content-Type: application/json' \
+  -d '{"message":"退款提示 RF_409 是什么意思？请附来源。"}'
+```
+
+主 Agent 委派给 finance_agent。它通过 search_refund_policy 查规则，通过 query_finance 查今日金额。预期回答包含已有申请、查看原申请进度及 [refund.md#重复申请]。工具选择和最终引用由模型决定。运行 RefundKnowledgeTest、AgentExtensionsTest 可在不调用聊天模型的情况下检查检索和工具注册。
+
+编辑 src/main/resources/knowledge/refund.md，每条规则用一行唯一的二级标题（## 加空格），下一行开始写完整条件、结论与例外。重新打包并重启加载。规则是所有租户共享的演示数据，请勿放入私有资料。
+
+默认按相邻双字重合数量排序。若有可信的 OpenAI 兼容向量服务，在启动前设置以下环境变量（示例地址需替换）。
+
+```bash
+export RAG_EMBEDDING_URL='https://example.com/v1/embeddings'
+export RAG_EMBEDDING_MODEL='your-embedding-model'
+# 如需认证，通过运行环境注入 RAG_EMBEDDING_KEY
+```
+
+启用后启动时逐条发送条款并缓存向量，检索时发送问题。服务不可用会导致启动或查询失败。内存全量计算余弦相似度，0.5 为演示阈值，使用真实问答集调优。两路结果按 RRF 融合并取前两条，适合少量规则。迁移到 pgvector 或 Elasticsearch 时保留工具参数及来源格式，替换检索实现。私有资料需从已认证身份获取租户并在两路检索前过滤，不能依赖请求体 tenantId。
+
+## Milvus 商品近邻检索
+
+向 /api/chat 提问“找出与商品 ID 1 相似的商品”。inventory_agent 通过 similar_products 只读访问本机 Milvus（MILVUS_URL 默认 http://localhost:19530，8000 是 Attu）。先按 ID 取 default.product_vector 的 vector，再按 L2 找最多 5 个其他商品。启动不连接 Milvus。该演示集合跨租户共享，与退款知识库、库存样例相互独立。向量来源未知，距离不能直接解释为推荐置信度。
+
+本机样例含 ID 1 苹果手机和 ID 2 华为手机时，用 JDK 21 执行 `mvn -Dmilvus.integration=true -Dtest=MilvusProductsTest test` 验证双向查询。
+
+## 本机 Milvus 退款知识库
+
+项目根目录使用 JDK 21。默认启动仍支持离线关键词检索。启用本机 BGE 与 Milvus 时运行
+
+```bash
+export JAVA_HOME=$(/usr/libexec/java_home -v 21)
+mvn package
+"$JAVA_HOME/bin/java" -jar target/spring-agentscope-demo-1.0.0.jar --spring.profiles.active=milvus
+```
+
+聊天沿用原项目配置。仅验证本地向量检索可执行 `mvn -Dknowledge.integration=true -Dtest=MilvusKnowledgeTest test`，会同步演示文档到本机集合。可问“货物已经寄出，怎样把钱拿回来？”或“退款提示 RF_409 是什么意思？”。
+
+- 本机 models/bge/ 已放置 Xenova/bge-small-zh-v1.5 的 tokenizer.json 和 onnx/model_quantized.onnx（两文件放在同一目录）。模型未纳入 Git，可通过 RAG_MODEL_DIR 指定路径。迁移到新机器可从 https://huggingface.co/Xenova/bge-small-zh-v1.5/tree/main 下载。
+- Java 用 DJL 分词、ONNX Runtime 取首 token 的 512 维表示。milvus 配置优先使用本地模型，忽略远程 RAG_EMBEDDING_*。发送给聊天模型的上下文仍包含召回的条款。
+- 本机 default.knowledge_vector 已创建。空环境先执行以下命令一次。使用手动 Int64 主键和动态字段，模型、标题、来源、正文保存在动态字段中。
+- 启动同步 refund.md，模型标识和内容决定主键。只补缺失片段，更新后保留旧记录，按当前文档 ID 列表过滤。检索用 COSINE 和双字匹配按 RRF 融合。仅适用于共享小样本，不用于租户私有文档。
+
+```bash
+curl http://localhost:19530/v2/vectordb/collections/create -H 'Content-Type: application/json' \
+  -d '{"collectionName":"knowledge_vector","dimension":512,"metricType":"COSINE","autoID":false,"primaryFieldName":"id","vectorFieldName":"vector"}'
+```
+
+## 使用 MySQL 管理退款知识来源
+
+本机 test 已初始化。新环境先执行 [配置表脚本](sql/knowledge_source.sql)。用环境变量 RAG_DB_PASSWORD 注入密码，RAG_DB_USERNAME 和 RAG_DB_URL 可覆盖本机默认值。项目根目录用 JDK 21 启动：
+
+```bash
+java -jar target/spring-agentscope-demo-1.0.0.jar --spring.profiles.active=knowledge-db,milvus
+```
+
+只启用 knowledge-db 也可离线测试关键词检索。未启用 knowledge-db 时继续加载内置 refund.md。配置与 Skills 数据源独立。[读取策略与在线 Excel 等扩展示例](docs/knowledge-sources.md)

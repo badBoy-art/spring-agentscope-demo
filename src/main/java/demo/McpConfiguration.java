@@ -10,16 +10,29 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
+/** 组装主应用工具集，并按配置接入独立的物流 MCP 服务。 */
 @Configuration(proxyBeanMethods = false)
 class McpConfiguration {
+    /** 订单专家允许使用的物流工具名称，注册后也用它检查服务是否完整。 */
     private static final List<String> LOGISTICS = List.of("query_logistics", "query_delivery_time");
 
+    /**
+     * 注册本地查询与检索工具，开启物流联调时额外发现并验证远程工具。
+     *
+     * @param tools 本地业务查询工具
+     * @param knowledge 退款规则检索工具
+     * @param products 按商品向量寻找近邻的工具
+     * @param enabled 是否在启动时连接物流 MCP 服务
+     * @param url 物流 MCP 服务端点，关闭联调时忽略
+     */
     @Bean
-    Toolkit businessToolkit(BusinessTools tools,
+    Toolkit businessToolkit(BusinessTools tools, RefundKnowledge knowledge, MilvusProducts products,
             @Value("${mcp.logistics.enabled}") boolean enabled,
             @Value("${mcp.logistics.url}") String url) {
         Toolkit toolkit = new Toolkit();
         toolkit.registerTool(tools);
+        toolkit.registerTool(knowledge);
+        toolkit.registerTool(products);
         if (enabled) {
             McpServerConfig server = new McpServerConfig();
             server.setTransport("http");
